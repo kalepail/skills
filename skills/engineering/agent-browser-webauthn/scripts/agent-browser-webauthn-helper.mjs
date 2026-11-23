@@ -6,6 +6,24 @@ import { promisify } from "node:util";
 
 const execFileAsync = promisify(execFile);
 const DEFAULT_TIMEOUT_MS = 120_000;
+const CONTROL_POLL_MS = 100;
+
+const KNOWN_RUN_OPTIONS = new Set([
+  "session",
+  "cdp-url",
+  "target-id",
+  "url",
+  "transport",
+  "protocol",
+  "resident-key",
+  "user-verification",
+  "verified",
+  "presence",
+  "require-credential",
+  "require-assertion",
+  "allow-remote-cdp",
+  "timeout-ms"
+]);
 
 const DEFAULT_AUTHENTICATOR_OPTIONS = {
   protocol: "ctap2",
@@ -22,22 +40,24 @@ Usage:
   node scripts/agent-browser-webauthn-helper.mjs run [options] -- <command> [args...]
 
 Options:
-  --session <name>           Existing agent-browser session name
-  --cdp-url <ws-url>         Explicit CDP WebSocket URL; overrides --session lookup
-  --url <page-url>           Page URL to bind within the browser session
-  --transport <type>         internal | usb | nfc | ble | cable
-  --protocol <type>          ctap2 | u2f
-  --resident-key <bool>      true | false
-  --user-verification <bool> true | false
-  --verified <bool>          true | false
-  --presence <bool>          true | false
+  --session <name>            Existing agent-browser session name
+  --cdp-url <ws-url>          Explicit CDP WebSocket URL; overrides --session lookup
+  --target-id <id>            Explicit CDP page targetId; overrides active-tab lookup
+  --url <page-url>            Page URL to bind within the browser session
+  --transport <type>          internal | usb | nfc | ble | cable
+  --protocol <type>           ctap2 | u2f
+  --resident-key <bool>       true | false
+  --user-verification <bool>  true | false
+  --verified <bool>           true | false
+  --presence <bool>           true | false
   --require-credential <bool> Fail when no virtual credential is observed; default false
-  --allow-remote-cdp <bool>  true | false; default false
-  --timeout-ms <number>      Positive integer; default 120000
+  --require-assertion <bool>  Fail when no WebAuthn.credentialAsserted event is observed; default false
+  --allow-remote-cdp <bool>   true | false; default false
+  --timeout-ms <number>       Positive integer; default 120000
 
 Environment:
-  WEBAUTHN_EVENTS_FILE       Optional JSONL diagnostics file
-  WEBAUTHN_CONTROL_FILE      Optional file accepting uv:false and uv:true
+  WEBAUTHN_EVENTS_FILE        Optional JSONL diagnostics file
+  WEBAUTHN_CONTROL_FILE       Optional file accepting uv:false, uv:true, presence:false, presence:true
 `);
 }
 
@@ -73,6 +93,18 @@ function parseArgs(argv) {
   }
 
   return { command, args, childCommand };
+}
+
+function validateRunArgs(args) {
+  for (const key of Object.keys(args)) {
+    if (key === "_") continue;
+    if (!KNOWN_RUN_OPTIONS.has(key)) {
+      throw new Error(`Unknown option "--${key}". Run with "help" to see supported options.`);
+    }
+  }
+  if (args._.length > 0) {
+    throw new Error(`Unexpected positional argument(s) before "--": ${args._.join(" ")}`);
+  }
 }
 
 function parseBoolean(value, fallback) {
@@ -123,11 +155,34 @@ async function runAgentBrowser(args, timeoutMs) {
   return stdout.trim();
 }
 
+function parseJsonLines(output) {
+  const lines = output
+    .split("\n")
+    .map((line) => line.trim())
+    .filter(Boolean);
+  for (let i = lines.length - 1; i >= 0; i -= 1) {
+    try {
+      return JSON.parse(lines[i]);
+    } catch {
+      // Keep scanning in case CLI printed a non-JSON prefix line.
+    }
+  }
+  return null;
+}
+
 function getLastNonEmptyLine(output) {
   return output
     .split("\n")
     .map((line) => line.trim())
     .filter(Boolean)
+    .at(-1);
+}
+
+function findWebSocketLine(output) {
+  return output
+    .split("\n")
+    .map((line) => line.trim())
+    .filter((line) => /^wss?:\/\//i.test(line))
     .at(-1);
 }
 
@@ -137,21 +192,37 @@ async function resolveCDPUrl(args, timeoutMs) {
   const session = args.session;
   if (!session || session === true) throw new Error("Provide --session or --cdp-url");
 
+  try {
+    const jsonOut = await runAgentBrowser(["--session", session, "get", "cdp-url", "--json"], timeoutMs);
+    const parsed = parseJsonLines(jsonOut);
+    if (parsed?.success && typeof parsed.data?.cdpUrl === "string" && parsed.data.cdpUrl) {
+      return parsed.data.cdpUrl;
+    }
+  } catch {
+    // Fall back to plain output for older agent-browser versions.
+  }
+
   const output = await runAgentBrowser(["--session", session, "get", "cdp-url"], timeoutMs);
-  const cdpUrl = getLastNonEmptyLine(output);
+  const cdpUrl = findWebSocketLine(output) ?? getLastNonEmptyLine(output);
   if (!cdpUrl) throw new Error(`Unable to resolve CDP URL for session "${session}"`);
   return cdpUrl;
 }
 
 function assertTrustedCDPUrl(cdpUrl, allowRemote) {
-  if (allowRemote) return;
-
   let parsed;
   try {
     parsed = new URL(cdpUrl);
   } catch {
     throw new Error(`Invalid CDP URL: ${cdpUrl}`);
   }
+
+  if (parsed.protocol !== "ws:" && parsed.protocol !== "wss:") {
+    throw new Error(
+      `Invalid CDP WebSocket protocol "${parsed.protocol}" in "${cdpUrl}"; expected ws: or wss:.`
+    );
+  }
+
+  if (allowRemote) return;
 
   const hostname = parsed.hostname.toLowerCase();
   const isLocalhost = hostname === "localhost" || hostname === "127.0.0.1" || hostname === "::1" || hostname === "[::1]";
@@ -163,11 +234,44 @@ function assertTrustedCDPUrl(cdpUrl, allowRemote) {
   }
 }
 
-async function resolveCurrentUrl(args, timeoutMs) {
-  if (args.url && args.url !== true) return args.url;
-  if (!args.session || args.session === true) return null;
+async function resolveTargetPreference(args, timeoutMs) {
+  const explicitTargetId = args["target-id"] && args["target-id"] !== true ? args["target-id"] : null;
+  const explicitUrl = args.url && args.url !== true ? args.url : null;
+  if (explicitTargetId || explicitUrl) {
+    return { targetId: explicitTargetId, url: explicitUrl, explicitUrl: Boolean(explicitUrl) };
+  }
+  if (!args.session || args.session === true) {
+    return { targetId: null, url: null, explicitUrl: false };
+  }
+
+  try {
+    const tabJson = await runAgentBrowser(["--session", args.session, "tab", "--json"], timeoutMs);
+    const parsed = parseJsonLines(tabJson);
+    const tabs = Array.isArray(parsed?.data?.tabs) ? parsed.data.tabs : [];
+    const activeTab = tabs.find((tab) => tab.active && typeof tab.targetId === "string");
+    if (activeTab) {
+      return {
+        targetId: activeTab.targetId,
+        url: typeof activeTab.url === "string" ? activeTab.url : null,
+        explicitUrl: false
+      };
+    }
+  } catch {
+    // Fall back to `get url` on older agent-browser versions.
+  }
+
   const output = await runAgentBrowser(["--session", args.session, "get", "url"], timeoutMs);
-  return getLastNonEmptyLine(output) ?? null;
+  return { targetId: null, url: getLastNonEmptyLine(output) ?? null, explicitUrl: false };
+}
+
+function normalizePageUrl(rawUrl) {
+  try {
+    const parsed = new URL(rawUrl);
+    const pathname = parsed.pathname.replace(/\/+$/, "") || "/";
+    return `${parsed.origin.toLowerCase()}${pathname}${parsed.search}`;
+  } catch {
+    return rawUrl;
+  }
 }
 
 function createCDPConnection(browserWsUrl, timeoutMs, onEvent) {
@@ -190,26 +294,34 @@ function createCDPConnection(browserWsUrl, timeoutMs, onEvent) {
   };
 
   let rejectReady;
+  let readySettled = false;
   let readyTimer;
   const ready = new Promise((resolve, reject) => {
     rejectReady = reject;
-    readyTimer = setTimeout(
-      () => reject(new Error(`CDP WebSocket connection timed out after ${timeoutMs}ms`)),
-      timeoutMs
-    );
+    readyTimer = setTimeout(() => {
+      readySettled = true;
+      reject(new Error(`CDP WebSocket connection timed out after ${timeoutMs}ms`));
+    }, timeoutMs);
     socket.onopen = () => {
       clearTimeout(readyTimer);
+      readySettled = true;
       resolve();
     };
     socket.onerror = (event) => {
       clearTimeout(readyTimer);
-      reject(new Error(`WebSocket error: ${event.type}`));
+      if (!readySettled) {
+        readySettled = true;
+        reject(new Error(`WebSocket error connecting to ${browserWsUrl}: ${event.type}`));
+      }
     };
   });
 
   socket.onclose = () => {
     clearTimeout(readyTimer);
-    rejectReady(new Error("CDP WebSocket closed before connection was ready"));
+    if (!readySettled) {
+      readySettled = true;
+      rejectReady(new Error("CDP WebSocket closed before connection was ready"));
+    }
     for (const { reject, timer } of pending.values()) {
       clearTimeout(timer);
       reject(new Error("CDP WebSocket closed before response"));
@@ -241,11 +353,35 @@ function createCDPConnection(browserWsUrl, timeoutMs, onEvent) {
   return { ready, send, close };
 }
 
-async function attachToPage(send, preferredUrl) {
+async function attachToPage(send, preference) {
   const { targetInfos } = await send("Target.getTargets");
   const pages = targetInfos.filter((target) => target.type === "page");
-  const pageTarget =
-    (preferredUrl ? pages.find((target) => target.url === preferredUrl) : null) ??
+  let pageTarget = null;
+
+  if (preference.targetId) {
+    pageTarget = pages.find((target) => target.targetId === preference.targetId) ?? null;
+    if (!pageTarget) {
+      const available = pages.map((p) => `${p.targetId} (${p.url})`).join(", ") || "none";
+      throw new Error(
+        `Unable to find CDP page target "${preference.targetId}". Available page targets: ${available}`
+      );
+    }
+  } else if (preference.url) {
+    const normalizedPreferred = normalizePageUrl(preference.url);
+    pageTarget =
+      pages.find((target) => target.url === preference.url) ??
+      pages.find((target) => normalizePageUrl(target.url) === normalizedPreferred) ??
+      null;
+    if (!pageTarget && preference.explicitUrl) {
+      const available = pages.map((p) => p.url).join(", ") || "none";
+      throw new Error(
+        `Unable to find page target matching --url "${preference.url}". Available page targets: ${available}`
+      );
+    }
+  }
+
+  pageTarget =
+    pageTarget ??
     pages.find((target) => target.url && target.url !== "about:blank") ??
     pages.at(-1);
 
@@ -257,6 +393,35 @@ async function attachToPage(send, preferredUrl) {
   });
 
   return { sessionId, pageUrl: pageTarget.url, targetId: pageTarget.targetId };
+}
+
+function parseControlDirective(rawLine) {
+  const trimmed = rawLine.trim();
+  if (!trimmed) return null;
+  const [commandPart, ...tagParts] = trimmed.split(/\s+/);
+  const tag = tagParts.length ? tagParts.join(" ") : null;
+  switch (commandPart) {
+    case "uv:false":
+      return { directive: commandPart, tag, method: "WebAuthn.setUserVerified", params: { isUserVerified: false } };
+    case "uv:true":
+      return { directive: commandPart, tag, method: "WebAuthn.setUserVerified", params: { isUserVerified: true } };
+    case "presence:false":
+      return {
+        directive: commandPart,
+        tag,
+        method: "WebAuthn.setAutomaticPresenceSimulation",
+        params: { enabled: false }
+      };
+    case "presence:true":
+      return {
+        directive: commandPart,
+        tag,
+        method: "WebAuthn.setAutomaticPresenceSimulation",
+        params: { enabled: true }
+      };
+    default:
+      return { invalid: trimmed };
+  }
 }
 
 async function runChildCommand(command, args, timeoutMs) {
@@ -278,16 +443,27 @@ async function runChildCommand(command, args, timeoutMs) {
 }
 
 async function commandRun(args, childCommand) {
+  validateRunArgs(args);
   if (childCommand.length === 0) throw new Error("run requires a child command after --");
 
   const timeoutMs = parsePositiveInteger(args["timeout-ms"], DEFAULT_TIMEOUT_MS);
   const requireCredential = parseBoolean(args["require-credential"], false);
+  const requireAssertion = parseBoolean(args["require-assertion"], false);
   const cdpUrl = await resolveCDPUrl(args, timeoutMs);
   assertTrustedCDPUrl(cdpUrl, parseBoolean(args["allow-remote-cdp"], false));
-  const preferredUrl = await resolveCurrentUrl(args, timeoutMs);
+  const targetPreference = await resolveTargetPreference(args, timeoutMs);
   let credentialAddedCount = 0;
   let credentialAssertedCount = 0;
+  let sessionId;
+  let boundTargetId;
   const connection = createCDPConnection(cdpUrl, timeoutMs, (message) => {
+    if (
+      (message.method === "Target.detachedFromTarget" && message.params?.sessionId === sessionId) ||
+      (message.method === "Target.targetDestroyed" && message.params?.targetId === boundTargetId)
+    ) {
+      logDiagnostic({ event: message.method, params: message.params });
+      return;
+    }
     if (message.method !== "WebAuthn.credentialAdded" && message.method !== "WebAuthn.credentialAsserted") return;
     if (message.method === "WebAuthn.credentialAdded") credentialAddedCount += 1;
     else credentialAssertedCount += 1;
@@ -295,15 +471,15 @@ async function commandRun(args, childCommand) {
     if (params.credential) params.credential = redactCredential(params.credential);
     logDiagnostic({ event: message.method, params });
   });
-  let sessionId;
   let authenticatorId;
   let controlTimer;
   let credentialFailure = false;
   let exitCode = 0;
   try {
     await connection.ready;
-    const page = await attachToPage(connection.send, preferredUrl);
+    const page = await attachToPage(connection.send, targetPreference);
     sessionId = page.sessionId;
+    boundTargetId = page.targetId;
     const authenticatorOptions = {
       protocol: args.protocol || DEFAULT_AUTHENTICATOR_OPTIONS.protocol,
       transport: args.transport || DEFAULT_AUTHENTICATOR_OPTIONS.transport,
@@ -322,37 +498,55 @@ async function commandRun(args, childCommand) {
 
     logDiagnostic({
       setup: {
-          session: typeof args.session === "string" ? args.session : null,
-          pageUrl: page.pageUrl,
-          targetId: page.targetId,
-          authenticatorId,
-          options: authenticatorOptions,
-          enableUI: false
+        session: typeof args.session === "string" ? args.session : null,
+        pageUrl: page.pageUrl,
+        targetId: page.targetId,
+        authenticatorId,
+        options: authenticatorOptions,
+        enableUI: false
       }
     });
 
     const controlFile = process.env.WEBAUTHN_CONTROL_FILE;
     if (controlFile) {
-      let lastDirective = "";
+      let lastRaw = "";
+      let controlSeq = 0;
+      let controlInFlight = false;
       controlTimer = setInterval(() => {
-        let directive;
+        if (controlInFlight) return;
+        let rawLine;
         try {
-          directive = readFileSync(controlFile, "utf8").trim().split("\n").at(-1);
+          rawLine = readFileSync(controlFile, "utf8").trim().split("\n").at(-1) ?? "";
         } catch {
           return;
         }
-        if (!directive || directive === lastDirective) return;
-        lastDirective = directive;
-        if (directive !== "uv:false" && directive !== "uv:true") return;
+        if (!rawLine || rawLine === lastRaw) return;
+        lastRaw = rawLine;
+        const parsed = parseControlDirective(rawLine);
+        if (!parsed) return;
+        if (parsed.invalid) {
+          logDiagnostic({
+            controlIgnored: parsed.invalid,
+            supported: ["uv:false", "uv:true", "presence:false", "presence:true"]
+          });
+          return;
+        }
+        const seq = ++controlSeq;
+        controlInFlight = true;
         connection
-          .send(
-            "WebAuthn.setUserVerified",
-            { authenticatorId, isUserVerified: directive === "uv:true" },
-            sessionId
+          .send(parsed.method, { authenticatorId, ...parsed.params }, sessionId)
+          .then(() =>
+            logDiagnostic({
+              controlApplied: parsed.directive,
+              controlSeq: seq,
+              ...(parsed.tag ? { controlTag: parsed.tag } : {})
+            })
           )
-          .then(() => logDiagnostic({ controlApplied: directive }))
-          .catch((error) => logDiagnostic({ controlError: String(error) }));
-      }, 500);
+          .catch((error) => logDiagnostic({ controlError: String(error), controlSeq: seq }))
+          .finally(() => {
+            controlInFlight = false;
+          });
+      }, CONTROL_POLL_MS);
     }
 
     exitCode = await runChildCommand(childCommand[0], childCommand.slice(1), timeoutMs);
@@ -370,8 +564,17 @@ async function commandRun(args, childCommand) {
           const message = credentialAddedCount
             ? "No virtual credential remains; keep every ceremony in one helper invocation."
             : "No virtual credential observed; run the entire create-to-sign flow in one helper invocation.";
-          console.error(`${requireCredential ? "Failure" : "Warning"}: ${message}`);
+          if (exitCode === 0) {
+            console.error(`${requireCredential ? "Failure" : "Warning"}: ${message}`);
+          } else {
+            console.error(`Note (after child exit ${exitCode}): ${message}`);
+          }
           credentialFailure = requireCredential;
+        }
+        if (requireAssertion && credentialAssertedCount === 0) {
+          const message = "No WebAuthn.credentialAsserted event observed (--require-assertion true).";
+          if (exitCode === 0) console.error(`Failure: ${message}`);
+          credentialFailure = true;
         }
       } catch (error) {
         logDiagnostic({ getCredentialsError: String(error) });

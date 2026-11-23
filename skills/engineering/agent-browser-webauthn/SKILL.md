@@ -10,7 +10,7 @@ Use this with `$agent-browser` when a browser test must create or authenticate a
 ## Workflow
 
 1. Start a fresh `agent-browser` session for each full E2E.
-2. Open the target page before attaching WebAuthn, so the helper can bind to the correct page target.
+2. Open the target page before attaching WebAuthn, so the helper can bind to the active tab's CDP `targetId`.
 3. Set `WEBAUTHN_SKILL_DIR` to the absolute path of this skill's directory, the one that contains this `SKILL.md`.
 4. Wrap the entire create -> restore -> connect -> reject -> sign driver in one helper invocation. Cleanup removes the authenticator and its credentials when the child exits, so never split ceremonies across helper runs.
 
@@ -18,17 +18,23 @@ Use this with `$agent-browser` when a browser test must create or authenticate a
 WEBAUTHN_SKILL_DIR="/path/to/agent-browser-webauthn"
 SESSION="passkey-e2e-$(date +%s)"
 ARTIFACT_DIR="$(mktemp -d)"
+unset AGENT_BROWSER_RESTORE AGENT_BROWSER_STATE AGENT_BROWSER_PROFILE
 export SESSION WEBAUTHN_EVENTS_FILE="$ARTIFACT_DIR/webauthn.jsonl"
 export WEBAUTHN_CONTROL_FILE="$ARTIFACT_DIR/webauthn-control.txt"
 : >"$WEBAUTHN_CONTROL_FILE"
 
-# Start headed first. Once this passes, omit --headed for the headless canary.
-agent-browser --session "$SESSION" --headed open http://localhost:3000
+# Add --headed only when a desktop display or Xvfb is present (omit on headless Linux CI).
+# Pass --ignore-https-errors when using a local self-signed HTTPS mock RPC.
+agent-browser --session "$SESSION" --pin-tab open http://localhost:3000
 
 node "$WEBAUTHN_SKILL_DIR/scripts/agent-browser-webauthn-helper.mjs" run \
-  --session "$SESSION" --require-credential true --timeout-ms 300000 -- bash -c '
+  --session "$SESSION" --require-credential true --require-assertion true --timeout-ms 300000 -- bash -c '
     set -euo pipefail
     ab() { agent-browser --session "$SESSION" "$@"; }
+    wait_ctrl() {
+      local directive="$1" count="$2"
+      until [ "$(grep -c "\"controlApplied\":\"$directive\"" "$WEBAUTHN_EVENTS_FILE" || true)" -ge "$count" ]; do sleep 0.1; done
+    }
 
     ab find role button click --name "Create passkey" --exact
     ab wait --text "Connected"
@@ -39,11 +45,11 @@ node "$WEBAUTHN_SKILL_DIR/scripts/agent-browser-webauthn-helper.mjs" run \
     ab wait --text "Connected"
 
     printf "uv:false\n" >"$WEBAUTHN_CONTROL_FILE"
-    until grep -q "\"controlApplied\":\"uv:false\"" "$WEBAUTHN_EVENTS_FILE"; do sleep 0.2; done
+    wait_ctrl "uv:false" 1
     ab find role button click --name "Connect passkey" --exact
     ab wait --text "rejected"
     printf "uv:true\n" >"$WEBAUTHN_CONTROL_FILE"
-    until grep -q "\"controlApplied\":\"uv:true\"" "$WEBAUTHN_EVENTS_FILE"; do sleep 0.2; done
+    wait_ctrl "uv:true" 1
     ab find role button click --name "Sign" --exact
     ab wait --text "Signed"
   '
@@ -53,22 +59,23 @@ grep -q '"event":"WebAuthn.credentialAsserted"' "$WEBAUTHN_EVENTS_FILE"
 agent-browser --session "$SESSION" close
 ```
 
-5. Adapt only the app URL, button names, and result text. Keep ceremony triggers as native `agent-browser click` or `find ... click` commands. Never use evaluated DOM `.click()`. Keep `--exact` on each `find role ... --name` click. Without it, the name match is a case-insensitive substring, so `"Sign"` also matches `"Design"` and `"Sign out"`. The command then clicks one match and reports no error.
-6. Assert real app output after each operation. For Stellar Smart Account Kit, assert a `C...` contract id or an explicit transaction/funding error. Do not treat a visible button click as success.
-7. Require both credential events and inspect the final `WebAuthn.getCredentials` diagnostic. Always pass `--require-credential true` for credential flows. Without it, the helper only warns and exits 0 when no virtual credential was observed.
+5. Adapt only the app URL, button names, and result text. Keep ceremony triggers as native `agent-browser click` or `find ... click` commands. Never use evaluated DOM `.click()`. Keep `--exact` on each `find role ... --name` click. Without it, the name match is a case-insensitive substring, so `"Sign"` also matches `"Design"` and `"Sign out"`. The command then clicks one match and reports no error. For `sr-only` radio/switch inputs wrapped in `<label>` elements, click via `find text "<label>" click --exact`.
+6. Assert real app output after each operation. For Stellar Smart Account Kit or PasskeyKit, assert a `C...` contract id (or signed XDR / explicit transaction or funding error) and durable UI state rather than relying solely on transient toasts or a visible button click.
+7. Require both credential events and inspect the final `WebAuthn.getCredentials` diagnostic. Always pass `--require-credential true` (and `--require-assertion true` when login/signing is tested). Without `--require-credential true`, the helper only warns and exits 0 when no virtual credential was observed.
 8. Close the fresh session after smoke tests so virtual authenticators and IndexedDB state do not leak across runs.
 
 ## Important Details
 
-- A reload keeps the same target. If a tab or page target is replaced, stop and run the whole flow again from a fresh session, with the helper attached to the new target before the first credential. Pass `--pin-tab` on `open` to make commands fail with `tab_gone` when the bound tab closes, instead of driving a different tab.
-- The helper uses `WebAuthn.enable({enableUI:false})` and a CTAP2 internal authenticator with resident keys, user verification, and automatic presence. Run the helper with `help` to see the flags that override these defaults.
-- Setup diagnostics include the target id and authenticator id. Credential events and redacted `WebAuthn.getCredentials` output go to stderr or `WEBAUTHN_EVENTS_FILE` as JSONL; private key material is never logged.
-- Use `WEBAUTHN_CONTROL_FILE` to test rejection. Write `uv:false` before the rejected ceremony and `uv:true` before the next successful ceremony. Before the next click, wait for the matching `controlApplied` event in `WEBAUTHN_EVENTS_FILE`. The helper reads the file on a 500 ms poll, so elapsed time does not prove that a directive applied.
-- Setup, CDP calls, and the wrapped command have a 120-second timeout by default. Set `--timeout-ms` to a larger positive value for deliberately long flows.
-- Use a local or otherwise trusted CDP endpoint. Remote CDP URLs are rejected unless `--allow-remote-cdp true` is passed deliberately.
-- Launch the site on `localhost` or HTTPS. WebAuthn requires a secure context; many passkey and smart-account SDKs also reject raw `127.0.0.1` for domain validation.
-- Do not pass `--profile`, `--state`, or `--restore`. Unset `AGENT_BROWSER_RESTORE`, `AGENT_BROWSER_STATE`, and `AGENT_BROWSER_PROFILE`. These load old cookies, storage, or passkey state, so a pass no longer proves a fresh ceremony. If a session has stale passkey or IndexedDB state, close it. Do not try to repair it in place.
-- Do not put secrets in command arguments or page text assertions.
+- **Target binding & reload:** A reload keeps the same target. The helper resolves the active tab's `targetId` via `agent-browser tab --json` (or explicit `--target-id` / normalized `--url`), avoiding multi-tab trailing-slash misbinds. If a tab or page target is replaced, stop and run the whole flow again from a fresh session. Pass `--pin-tab` on `open` to make commands fail with `tab_gone` when the bound tab closes, instead of driving a different tab.
+- **CSS / Astro View Transitions:** After soft navigations using `document.startViewTransition()` (such as Astro `<ClientRouter />`), `wait --text` can resolve while the `::view-transition` layer still intercepts pointer events (`elementsFromPoint` hits `HTML`), silently swallowing clicks on ceremony or submit buttons. Wait for the new URL and `!document.getAnimations().some(a => a.effect?.pseudoElement?.startsWith("::view-transition"))` before clicking.
+- **Headless Linux & sandbox:** On displayless Linux hosts without Xvfb, `--headed` crashes Chrome (`Missing X server or $DISPLAY`); run headless directly. If Chrome for Testing fails under Ubuntu 23.10+ AppArmor with `No usable sandbox!`, pass `--args "--no-sandbox"` or configure a system Chrome executable with a sandbox/AppArmor profile.
+- **Localhost & Stellar RPC TLS:** Launch the site on `localhost` or HTTPS. WebAuthn requires a secure context; many passkey and smart-account SDKs reject raw `127.0.0.1` for RP-ID validation. `@stellar/stellar-sdk` `rpc.Server` also rejects `http://localhost` unless `allowHttp: true` is set in app code; for local mock RPC tests, serve the mock RPC over self-signed HTTPS on `localhost` and pass `--ignore-https-errors` to `agent-browser open`.
+- **Virtual authenticator defaults:** The helper uses `WebAuthn.enable({enableUI:false})` and a CTAP2 internal authenticator with resident keys, user verification, and automatic presence. Run the helper with `help` to see the flags that override these defaults.
+- **Diagnostics:** Setup diagnostics include the target id and authenticator id. Credential events, target detachments, and redacted `WebAuthn.getCredentials` output go to stderr or `WEBAUTHN_EVENTS_FILE` as JSONL; private key material is never logged.
+- **Rejection testing (`WEBAUTHN_CONTROL_FILE`):** Write `uv:false` / `uv:true` (or `presence:false` / `presence:true` when an RP sets `userVerification: "discouraged"`) to `WEBAUTHN_CONTROL_FILE`. Optional tags (`uv:false #step4`) and `controlSeq` prevent stale matches when toggling more than once in one run; always wait for the Nth matching `controlApplied` event (or unique `controlTag`) before clicking. Unrecognized lines log `controlIgnored` instead of hanging silently.
+- **Timeouts & remote CDP safety:** Setup, CDP calls, and the wrapped command have a 120-second timeout by default (`--timeout-ms` overrides). Remote CDP URLs are rejected unless `--allow-remote-cdp true` is passed deliberately, and only `ws://` / `wss://` URLs are accepted.
+- **Clean session isolation:** Do not pass `--profile`, `--state`, or `--restore`. Unset `AGENT_BROWSER_RESTORE`, `AGENT_BROWSER_STATE`, and `AGENT_BROWSER_PROFILE`. These load old cookies, storage, or passkey state, so a pass no longer proves a fresh ceremony. If a session has stale passkey or IndexedDB state, close it. Do not try to repair it in place.
+- **No secrets:** Do not put secrets in command arguments or page text assertions.
 
 ## Requirements
 
