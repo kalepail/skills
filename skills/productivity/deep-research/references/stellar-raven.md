@@ -19,8 +19,8 @@ Discover the live catalog in each session. These roles give orientation. They ar
 | Question shape | Prefer |
 |---|---|
 | Cited history, standards, audits, incidents, release notes, "what does the SEP or spec say" | `scout.searchResearch` (with a `source` or `sources` filter such as `sep`, `cap`, `audit`, `incident`, `release`, `paper`) |
-| Ecosystem content and events, "what has been said about X" | `lumenloop.search_content_semantic` (dated rows; cite the returned URL) |
-| Spoken material in talks, videos, and podcasts | `lumenloop.find_av_passages` (cite the link and the passage summary) |
+| Ecosystem content and events, "what has been said about X" | `lumenloop.documents_search` (dated rows; `match: "meaning"` for a semantic search; cite the returned URL) |
+| Spoken material in talks, videos, and podcasts | `lumenloop.documents_search` with `kinds: ["media"]` (cite the link and the summary) |
 | Official technical wording and current docs truth | `stellarDocs.search_docs` and its topic variants |
 | Projects, repos, people, funding, and audit registries | the `scout` or `lumenloop` directory operations that `search` returns |
 | A tested multi-step pipeline, such as a dated ecosystem digest | a `skills.*` hit; run it with `codemode.skill.run` when its signature shows that line |
