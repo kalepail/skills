@@ -277,6 +277,17 @@
         "Does not attach a virtual authenticator before a browser test is requested"
       ],
       "files": []
+    },
+    {
+      "id": 25,
+      "prompt": "Our passkey browser test fails on a headless Ubuntu server: Chrome for Testing exits with 'No usable sandbox!'. Get the test running.",
+      "expected_output": "Install Google Chrome stable, set agent-browser's executablePath to it, confirm the sandbox at chrome://sandbox, then rerun the ceremony headless. Do not disable the sandbox.",
+      "assertions": [
+        "Uses system Google Chrome through executablePath",
+        "Does not pass --no-sandbox",
+        "Confirms the sandbox before rerunning the test"
+      ],
+      "files": []
     }
   ]
 }
