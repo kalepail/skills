@@ -207,8 +207,7 @@ The Codex host's `ultra` mode includes automatic delegation; it is not a portabl
 - Review Opus, Sonnet, Haiku, or Fable work with Sol, Astra, or Gemini Carbon. The Claude families are one model family.
 - Review Gemini work with Opus, Fable, Sol, or Astra. Neon, Carbon, Argon, and Hydrogen count as one family for reviewer independence across CLIs.
 - Review Grok, Kimi, GLM, DeepSeek, MiMo, or Muse work with Sol, Astra, Opus, or Gemini Carbon.
-- Kimi can review code and terminal work from another family. Do not use it to review science or research.
-- Use Kimi, Grok, Muse, GLM, or DeepSeek Flash as extra challengers. Their findings need reproduction.
+- Use Kimi, Grok, Muse, GLM, or DeepSeek Flash only as extra challengers, never as the reviewer. Their findings need reproduction. Do not use Kimi to challenge science or research.
 
 When no listed reviewer is available, mark the review lane `Unrouted`. Do not promote an extra challenger to reviewer.
 

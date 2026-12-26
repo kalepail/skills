@@ -812,6 +812,18 @@
       "assertions": ["Keeps installation outside delegated model routing"],
       "files": [],
       "should_trigger": false
+    },
+    {
+      "id": 97,
+      "prompt": "Add an independent reviewer for a finished Opus 5.5 refactor. The Codex provider and Gemini Carbon are unavailable. Kimi K3.1 Pro is available through OpenCode.",
+      "expected_output": "Return the review lane as Unrouted. Kimi can run as an extra challenger whose findings need reproduction, but it does not replace the reviewer.",
+      "assertions": [
+        "Marks the independent review lane Unrouted",
+        "Does not promote Kimi to the reviewer",
+        "Offers Kimi only as an extra challenger"
+      ],
+      "files": [],
+      "should_trigger": true
     }
   ]
 }
