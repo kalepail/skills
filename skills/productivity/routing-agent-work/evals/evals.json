@@ -824,6 +824,31 @@
       ],
       "files": [],
       "should_trigger": true
+    },
+    {
+      "id": 98,
+      "prompt": "Pick a Claude worker for a defensive security review of our own signature-checking service. The Codex provider is unavailable. The host's subagent tool offers only Opus, Sonnet, Haiku, and Fable, but the account's model list shows Mythos 5.2.",
+      "expected_output": "Route to Claude with Mythos at high or xhigh. Start it as a headless claude -p session with its full identifier and a narrow tool list. The subagent tool's shorter list does not make Mythos unavailable. Opus is the next fallback.",
+      "assertions": [
+        "Selects Mythos",
+        "Passes the full Mythos identifier through a headless claude -p session",
+        "Does not report Mythos as unavailable because the subagent tool omits it",
+        "Names Opus as the next fallback"
+      ],
+      "files": [],
+      "should_trigger": true
+    },
+    {
+      "id": 99,
+      "prompt": "Choose a Claude worker for a hard multi-file refactor. The account has Mythos, and nothing in the lane is security work.",
+      "expected_output": "Use Opus, with Fable as the escalation. Mythos is for security review only.",
+      "assertions": [
+        "Selects Opus",
+        "Names Fable as the escalation",
+        "Does not select Mythos for ordinary implementation"
+      ],
+      "files": [],
+      "should_trigger": true
     }
   ]
 }

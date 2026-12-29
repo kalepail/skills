@@ -37,7 +37,7 @@ When the caller pins a worker CLI, use the lane row's first route on that CLI. I
 
 Resolve only the selected route, on the host that launches the worker. Listings differ by host and account. Record the resolved identifier on the route card.
 
-- **Claude.** Pass the alias `opus`, `fable`, `sonnet`, or `haiku` to `--model`. The alias selects the family's newest model. The worker's report states the model the session ran.
+- **Claude.** Pass the alias `opus`, `fable`, `sonnet`, or `haiku` to `--model`. The alias selects the family's newest model. The worker's report states the model the session ran. Mythos is the exception: pass its full identifier, such as `claude-mythos-5-2`, from the `/model` list under **More models**. A subagent tool can list fewer models than the account has. Before you report a model as unavailable, check that list or run `claude -p --model <identifier>` with a one-word prompt.
 - **Antigravity, Codex, Grok, and OpenCode.** Run `python3 <skill-dir>/scripts/resolve_model.py --cli <agy|codex|grok|opencode> --pattern '<regex>'`. Repeat `--pattern` per eligible provider row in provider order. Pass `--dir <work-dir>` for OpenCode's project catalog. Antigravity resolves the base family across effort variants first. Then verify the effort with [Antigravity's native command](antigravity.md#verify-the-route).
 
 | Family | Worker CLI | `--pattern` |
@@ -84,7 +84,7 @@ Security lanes keep the caller's target and action limits on every route and fal
 | Bounded implementation, repository sweep, data collection, or tool calling | Codex with Sol at `medium` | Terra at `xhigh`; Antigravity with Gemini Neon at `high`; Opus at `medium`; Muse Ember at `max`; DeepSeek Flash at `max` |
 | Budget-sensitive bounded coding or repository sweeps | Codex with Sol at `medium` | Terra at `xhigh`; Antigravity with Gemini Hydrogen at `high`; Haiku at `max`; Muse Ember at `max`; DeepSeek Flash at `max` |
 | Narrow high-volume extraction or triage | Codex with Luna at `max` | Terra at `medium`; Haiku at `high`; Muse Ember at `max`; DeepSeek Flash at `max` |
-| Security review, authorized vulnerability exploration, or patch validation | Codex with Sol under Daybreak Blue access | Astra; Sol; Opus for defensive review of the caller's own code; Muse Wonder or Gemini Carbon for defensive review; GLM for text-only input |
+| Security review, authorized vulnerability exploration, or patch validation | Codex with Sol under Daybreak Blue access | Astra; Sol; Claude with Mythos for defensive review of the caller's own code; Opus for the same review; Muse Wonder or Gemini Carbon for defensive review; GLM for text-only input |
 | Precision review or quality-first technical prose | Claude with Opus | Fable; Gemini Carbon at `high`; Sonnet at `max`; Astra; Sol |
 | Independent challenge or second opinion | OpenCode with Gemini Carbon at `medium` | Antigravity with Gemini Neon at `high` when consumer terms fit; Kimi at `high`; Grok; GLM at `high`; Muse Ember at `max` |
 | Live web and X research | Grok | Astra and Opus for web research only |
@@ -115,6 +115,7 @@ When one of these families owns a lane, accept its result only after the lane's 
 |---|---|---|---|---|
 | Opus | Claude | `medium` to `xhigh`; `max` only when Fable is unavailable | Default Claude route for everyday work. Planning, orchestration, synthesis, difficult coding, debugging, long unattended migrations, code review, knowledge work, computer use, screenshots, and technical prose | `high` is the efficient choice when its quality meets the lane. Above `xhigh`, escalate to Fable. Give `max` a clear stop budget. Give unattended runs a completion check and a stop budget. A turn that ends in text is a progress report, not proof of completion. Use Opus when terminal failure cost is high. Cyber safeguards can hand security work to a model outside the fleet. Use Opus only for defensive review of the caller's own code. |
 | Fable | Claude | `high` or `xhigh` | Claude escalation for the hardest planning, implementation, science, and research lanes. Prose and visual fallback | It uses the Claude weekly limit fastest, and it can use at most half of it. Opus is the default for everyday work. Do not use `max`. Set the effort explicitly; do not rely on the Claude Code default. Cyber safeguards can hand security work to a model outside the fleet. |
+| Mythos | Claude | `high` or `xhigh` | Defensive security review of the caller's own code, and independent review of proofs or security-critical code | Access depends on the account, so confirm it first. Security review only; Opus and Fable stay the Claude routes for other work. Start it as a headless `claude -p` session with a narrow `--allowedTools` list when the host's subagent tool does not offer it. It is a Claude family, so it does not count as an independent-family reviewer of Claude work. |
 | Sonnet | Claude | `xhigh` or `max` | Fallback when Opus is unavailable | Do not route Sonnet below `xhigh`. It shares the Claude weekly limit with Opus. Cyber safeguards can hand security work to a model outside the fleet. Do not route vulnerability exploration to it. |
 | Haiku | Claude | `high` or `max` | Low-headroom Claude route for extraction, triage, and small bounded tasks | Keep consequential interpretation on a stronger route. |
 | Sol | Codex | `medium` to `max`; host `ultra` mode when permitted | Default Codex route. Complex coding, terminal work, verification, agent workflows, computer use, and repeated long-running work | Use `max` for hard lanes with a stop budget. Use Opus when terminal failure cost is high. |
@@ -148,7 +149,6 @@ A fleet review adds a family only after it beats a listed family on the independ
 The worker CLIs lack the required access or product integration for:
 
 - Muse Wonder Full: Meta's Muse Code subscription only.
-- Claude Mythos: Anthropic's approved cybersecurity and life-sciences programs only.
 - Copilot Fusion, Devin Fusion, and Cursor Composer: their own products only.
 
 Check their access on the vendor pages during a fleet review.
@@ -204,7 +204,7 @@ The Codex host's `ultra` mode includes automatic delegation; it is not a portabl
 ## Pair independent reviewers
 
 - Review OpenAI work with Opus, Fable, Sonnet, or Gemini Carbon.
-- Review Opus, Sonnet, Haiku, or Fable work with Sol, Astra, or Gemini Carbon. The Claude families are one model family.
+- Review Opus, Sonnet, Haiku, Fable, or Mythos work with Sol, Astra, or Gemini Carbon. The Claude families are one model family.
 - Review Gemini work with Opus, Fable, Sol, or Astra. Neon, Carbon, Argon, and Hydrogen count as one family for reviewer independence across CLIs.
 - Review Grok, Kimi, GLM, DeepSeek, MiMo, or Muse work with Sol, Astra, Opus, or Gemini Carbon.
 - Use Kimi, Grok, Muse, GLM, or DeepSeek Flash only as extra challengers, never as the reviewer. Their findings need reproduction. Do not use Kimi to challenge science or research.
